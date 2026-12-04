@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up shared LLVM osxcross toolchain
-        uses: EionRobb/libpurple-build-actions/setup-osxcross@6ae35619b7a8000cec4447c96666d1bc59f57eec
+        uses: EionRobb/libpurple-build-actions/setup-osxcross@1d47ef0515ddc26e75c244734670a98605d1a1e8
 
       - name: Install plugin headers and protobuf compiler
         run: |

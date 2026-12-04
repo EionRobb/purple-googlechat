@@ -1,0 +1,83 @@
+name: macOS Cross (Ubuntu)
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cross-build:
+    name: cross-compile macOS universal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up shared LLVM osxcross toolchain
+        uses: EionRobb/libpurple-build-actions/setup-osxcross@6ae35619b7a8000cec4447c96666d1bc59f57eec
+
+      - name: Install plugin headers and protobuf compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libglib2.0-dev libjson-glib-dev libpurple-dev protobuf-c-compiler
+
+      - name: Build static protobuf-c slices
+        run: |
+          git clone --depth 1 --branch v1.5.1 https://github.com/protobuf-c/protobuf-c.git protobuf-c-src
+
+          # arm64
+          arm64-apple-${DARWIN_TARGET}-clang -O2 -c protobuf-c-src/protobuf-c/protobuf-c.c -Iprotobuf-c-src -o protobuf-c_arm64.o
+          $OSXCROSS/bin/arm64-apple-${DARWIN_TARGET}-ar rcs libprotobuf-c_arm64.a protobuf-c_arm64.o
+
+          # x86_64
+          x86_64-apple-${DARWIN_TARGET}-clang -O2 -c protobuf-c-src/protobuf-c/protobuf-c.c -Iprotobuf-c-src -o protobuf-c_x86_64.o
+          $OSXCROSS/bin/x86_64-apple-${DARWIN_TARGET}-ar rcs libprotobuf-c_x86_64.a protobuf-c_x86_64.o
+
+      - name: Build plugin slices
+        run: |
+          GLIB_CFLAGS=$(pkg-config --cflags glib-2.0 json-glib-1.0 purple)
+          # JSON symbols are resolved dynamically from the host at plugin load time.
+          # This is not a self-contained plugin: host must provide json-glib.
+          COMMON_LDFLAGS="-Wl,-undefined,dynamic_lookup -Wl,-rpath,/opt/homebrew/lib -Wl,-rpath,/usr/local/lib -Wl,-rpath,/opt/local/lib"
+
+          # 1. arm64 slice
+          rm -f libgooglechat.so
+          make libgooglechat.so CC=arm64-apple-${DARWIN_TARGET}-clang \
+               CFLAGS="-O2 -g -pipe $GLIB_CFLAGS -I$PWD/protobuf-c-src" \
+               LDFLAGS="$COMMON_LDFLAGS" \
+               PURPLE_CFLAGS="$GLIB_CFLAGS" \
+               PROTOBUF_OPTS="" \
+               INCLUDES="" \
+               PURPLE_LIBS="-lz $PWD/libprotobuf-c_arm64.a"
+          mv libgooglechat.so libgooglechat_arm64.so
+
+          # 2. x86_64 slice
+          rm -f libgooglechat.so
+          make libgooglechat.so CC=x86_64-apple-${DARWIN_TARGET}-clang \
+               CFLAGS="-O2 -g -pipe $GLIB_CFLAGS -I$PWD/protobuf-c-src" \
+               LDFLAGS="$COMMON_LDFLAGS" \
+               PURPLE_CFLAGS="$GLIB_CFLAGS" \
+               PROTOBUF_OPTS="" \
+               INCLUDES="" \
+               PURPLE_LIBS="-lz $PWD/libprotobuf-c_x86_64.a"
+          mv libgooglechat.so libgooglechat_x86_64.so
+
+      - name: Assemble fat binary
+        run: |
+          LIPO="$(command -v llvm-lipo || command -v llvm-lipo-18 || command -v x86_64-apple-${DARWIN_TARGET}-lipo)"
+          "$LIPO" -create libgooglechat_x86_64.so libgooglechat_arm64.so -output libgooglechat_macos.so
+          "$LIPO" -verify_arch x86_64 arm64 libgooglechat_macos.so
+          "$LIPO" -info libgooglechat_macos.so
+          file libgooglechat_macos.so
+
+      - name: Upload universal binary
+        if: ${{ !env.ACT }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: libgooglechat-macos-universal
+          path: libgooglechat_macos.so
+          if-no-files-found: error
